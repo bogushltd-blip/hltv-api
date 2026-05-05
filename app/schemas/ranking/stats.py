@@ -1,7 +1,8 @@
-from app.schemas.base import AuditMixin, HLTVBaseModel
+from typing import List, Optional
 
 from pydantic import HttpUrl
 
+from app.schemas.base import AuditMixin, HLTVBaseModel
 
 class LineupDetails(HLTVBaseModel):
     player_id: str
@@ -16,11 +17,12 @@ class RankingStatsDetails(HLTVBaseModel):
     placement: int
     hltv_points: int
     logo_url: HttpUrl
-    lineup: list[LineupDetails]
-
+    lineup: List[LineupDetails]
+    
+    
 
 class RankingStats(AuditMixin, HLTVBaseModel):
     start_placement: int
     end_placement: int
     ranking_date: str
-    ranking_stats: list[RankingStatsDetails]
+    ranking_stats: List[RankingStatsDetails]

@@ -1,7 +1,8 @@
-from app.schemas.base import AuditMixin, HLTVBaseModel
+from typing import List, Optional
 
 from pydantic import HttpUrl
 
+from app.schemas.base import AuditMixin, HLTVBaseModel
 
 class EventsSearchResult(HLTVBaseModel):
     id: str
@@ -14,7 +15,7 @@ class EventsSearchResult(HLTVBaseModel):
     event_type: str
     event_matches_url: str
 
-
-class EventsSearch(HLTVBaseModel, AuditMixin):
+class EventsSearch(HLTVBaseModel,AuditMixin):
     query: str
-    results: list[EventsSearchResult] | None
+    results: Optional[List[EventsSearchResult]]
+

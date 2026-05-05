@@ -1,6 +1,8 @@
-from app.schemas.base import AuditMixin, HLTVBaseModel
+from typing import List, Optional
 
 from pydantic import HttpUrl
+
+from app.schemas.base import AuditMixin, HLTVBaseModel
 
 
 class TeamSearchPlayersDetails(HLTVBaseModel):
@@ -10,16 +12,16 @@ class TeamSearchPlayersDetails(HLTVBaseModel):
     nationality: str
     profile_url: HttpUrl
 
-
 class TeamSearchResult(HLTVBaseModel):
     id: str
     name: str
     country: str
     url: HttpUrl
     team_logo_url: HttpUrl
-    lineup: list[TeamSearchPlayersDetails] | None
+    lineup: Optional[List[TeamSearchPlayersDetails]]
+
 
 
 class TeamSearch(HLTVBaseModel, AuditMixin):
     query: str
-    results: list[TeamSearchResult] | None
+    results: Optional[List[TeamSearchResult]]
