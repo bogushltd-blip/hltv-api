@@ -87,8 +87,18 @@ def trim(text: list | str) -> str:
     Returns:
         str: trimmed text.
     """
+    # HLTV templates frequently render optional fields (coach nickname,
+    # role, country, etc.) as missing — get_text_by_xpath returns None.
+    # The previous text.strip() raised AttributeError for the common case
+    # → ResponseValidationError 500 → spam in worker logs and inflated
+    # sidecar CPU on exception handling. Treat None as empty string;
+    # all existing callers preserve their str-returning behaviour.
+    if text is None:
+        return ""
     if isinstance(text, list):
-        text = "".join(text)
+        # Defensive: xpath can return [text, None, text] for partial
+        # matches. Drop the None entries so the join doesn't break.
+        text = "".join(s for s in text if s is not None)
 
     return text.strip().replace("\xa0", "").replace("'", "")
 
