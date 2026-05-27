@@ -88,11 +88,54 @@ docker run -d -p 8000:8000 hltv-api
 
 ### Environment Variables
 
-| Variable                  | Description                                                                                            | Default                    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------- |
-| `RATE_LIMITING_ENABLE`    | Enable rate limiting for API calls                                                                     | `false`                    |
-| `RATE_LIMITING_FREQUENCY` | Delay allowed between each API call. See [slowapi](https://slowapi.readthedocs.io/en/latest/) for more | `2/3seconds`               |
-| `FLARESOLVERR_URL`        | FlareSolverr instance URL for Cloudflare bypass                                                        | `http://localhost:8191/v1` |
+| Variable                          | Description                                                                                            | Default                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------- |
+| `RATE_LIMITING_ENABLE`            | Enable rate limiting for API calls                                                                     | `false`                    |
+| `RATE_LIMITING_FREQUENCY`         | Delay allowed between each API call. See [slowapi](https://slowapi.readthedocs.io/en/latest/) for more | `2/3seconds`               |
+| `FLARESOLVERR_URL`                | FlareSolverr instance URL for Cloudflare bypass                                                        | `http://localhost:8191/v1` |
+| `HLTV_SIDECAR_PROXIES_FILE`       | Path to `host:port:user:pass` per-line file. When set, a FlareSolverr session pool is created at startup and each request routes through a different residential proxy. Unset → legacy single-IP mode. | _(unset)_ |
+| `HLTV_SIDECAR_MAX_SESSIONS`       | Cap on the FS session pool size. Use a smaller value during canary deploy.                  | `31`                       |
+| `HLTV_SIDECAR_SESSION_PREFIX`     | Prefix for session IDs — set per environment when two patched sidecars share one FS.        | `proxy-pool`               |
+| `HLTV_SIDECAR_CREATE_CONCURRENCY` | Parallel `sessions.create` calls at startup. Higher = faster boot, more FS pressure.        | `5`                        |
+
+### Multi-IP Proxy Pool
+
+Opt-in support for routing HLTV requests through a pool of N
+residential proxies, dramatically improving throughput before
+Cloudflare rate-limits or challenges kick in. When
+`HLTV_SIDECAR_PROXIES_FILE` is unset, behaviour is identical to the
+legacy single-IP mode.
+
+How it works:
+
+1. On startup, the app reads `HLTV_SIDECAR_PROXIES_FILE` (e.g.
+   `/proxies/proxies.txt` mounted as a Docker volume).
+2. For each line `host:port:user:pass`, a FlareSolverr session is
+   pre-created via `sessions.create` with the proxy attached.
+3. Every call to `_make_request_flaresolverr` round-robin picks the
+   next session, so each request goes out via a different IP.
+4. On repeated CF challenges (`>=3 consecutive`), the session is
+   destroyed and recreated — when the residential pool has rotated
+   the underlying IP, the new exit IP is fresh.
+
+Liveness + pool snapshot is exposed at `GET /healthz`:
+
+```json
+{
+  "status": "ok",
+  "pool": {
+    "size": 31,
+    "sessions": [
+      {"session_id": "proxy-pool-000", "proxy": "72.56.185.227:8000", "consecutive_failures": 0, "locked": false},
+      ...
+    ]
+  }
+}
+```
+
+If `HLTV_SIDECAR_PROXIES_FILE` is unset (or the file is empty/missing),
+the pool is disabled and FS calls go out from the container's IP —
+identical to the upstream behaviour.
 
 Create a `.env` file in the project root to override defaults:
 

@@ -1,0 +1,17 @@
+# Multi-IP proxy pool for HLTV sidecar (Phase 6).
+#
+# Format: host:port:user:pass per line. Lines starting with # are ignored.
+#
+# Set the path inside the container via:
+#   HLTV_SIDECAR_PROXIES_FILE=/proxies/proxies.txt
+#
+# Mount the real file (gitignored) as a read-only volume:
+#   volumes:
+#     - /path/to/your/proxies.txt:/proxies/proxies.txt:ro
+#
+# Without this env var (or with an empty/missing file) the sidecar
+# degrades to legacy single-IP mode — no breakage, just no multi-IP gain.
+
+72.56.185.227:8000:user1:pass1
+72.56.180.86:8000:user1:pass1
+72.56.186.185:8000:user1:pass1

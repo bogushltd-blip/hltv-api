@@ -14,6 +14,7 @@ from lxml import etree
 from lxml.etree import _Element
 from requests.models import Response as RequestsResponse
 
+from app.services import flaresolverr_sessions
 from app.settings import settings
 from app.utils.utils import trim
 
@@ -155,9 +156,40 @@ class HLTVBase:
         return self._make_request_direct(url)
 
     def _make_request_direct(self, url: str) -> CurlResponse | RequestsResponse:
+        # Phase 6 v2: rotate residential proxies on the direct path too.
+        # `use_flaresolverr=False` services (profile / trophies / team /
+        # match stats / ranking — the bulk of upstream endpoints) used
+        # to share the container's exit IP, defeating Phase 6 v1's
+        # multi-IP gain. Acquiring a round-robin proxy here brings them
+        # in line with the FS-path services.
+        proxy_entry = flaresolverr_sessions.acquire_proxy_only()
+        proxies: dict[str, str] | None = None
+        if proxy_entry is not None:
+            url_with_creds = flaresolverr_sessions.proxy_url(proxy_entry)
+            proxies = {"http": url_with_creds, "https": url_with_creds}
+
         try:
-            response = self._session.get(url, timeout=30, allow_redirects=True)
-            self.logger.info(f"request to {url} - status: {response.status_code}")
+            # curl_cffi.Session and cloudscraper both accept `proxies=`
+            # per-call; None == no proxy (legacy behaviour preserved).
+            response = self._session.get(
+                url, timeout=30, allow_redirects=True, proxies=proxies
+            )
+            self.logger.info(
+                f"request to {url} - status: {response.status_code} "
+                f"(proxy={proxy_entry.label if proxy_entry else 'none'})"
+            )
+            # Surface the status to the per-IP counter so Grafana can
+            # split direct-path traffic alongside FS-path. Done before
+            # raise_for_status so 4xx/5xx still get a metric entry.
+            if proxy_entry is not None:
+                if response.status_code < 400:
+                    flaresolverr_sessions.mark_proxy_used(proxy_entry, "direct_ok")
+                elif response.status_code == 403:
+                    flaresolverr_sessions.mark_proxy_used(proxy_entry, "direct_challenge")
+                else:
+                    flaresolverr_sessions.mark_proxy_used(
+                        proxy_entry, f"direct_http_{response.status_code}"
+                    )
             response.raise_for_status()
             return response
         except requests.exceptions.HTTPError as e:
@@ -168,47 +200,103 @@ class HLTVBase:
                 detail=str(e),
             )
         except requests.exceptions.ConnectionError:
+            if proxy_entry is not None:
+                flaresolverr_sessions.mark_proxy_used(proxy_entry, "direct_error")
             raise HTTPException(status_code=500, detail=f"connection error: {url}")
         except requests.exceptions.TooManyRedirects:
             raise HTTPException(status_code=404, detail=f"not found: {url}")
 
     def _make_request_flaresolverr(self, url: str) -> FlareSolverrResponse:
+        # Multi-IP proxy pool — when configured via HLTV_SIDECAR_PROXIES_FILE,
+        # acquire one of N pre-created FS sessions (each bound to a different
+        # residential proxy). If the pool is empty, fall through to the
+        # legacy session-less call (FS goes out via the container IP).
+        entry = flaresolverr_sessions.acquire_session()
+        payload: dict[str, object] = {
+            "cmd": "request.get",
+            "url": url,
+            "maxTimeout": 60000,
+        }
+        if entry is not None:
+            payload["session"] = entry.session_id
+
         try:
-            fs_response = requests.post(
-                settings.FLARESOLVERR_URL,
-                json={
-                    "cmd": "request.get",
-                    "url": url,
-                    "maxTimeout": 60000,
-                },
-                timeout=70,
-            )
-            fs_data = fs_response.json()
+            try:
+                fs_response = requests.post(
+                    settings.FLARESOLVERR_URL,
+                    json=payload,
+                    timeout=70,
+                )
+                fs_data = fs_response.json()
+            except Exception as e:
+                if entry is not None:
+                    flaresolverr_sessions.mark_failure(entry, reason="network_error")
+                raise HTTPException(status_code=500, detail=f"request error: {e!s}")
 
             if fs_data.get("status") != "ok":
+                if entry is not None:
+                    should_recreate = flaresolverr_sessions.mark_failure(
+                        entry, reason="fs_error"
+                    )
+                    if should_recreate:
+                        flaresolverr_sessions.recreate_session(entry)
                 raise HTTPException(
                     status_code=500,
                     detail=f"flaresolverr error: {fs_data.get('message')}",
                 )
 
             status = fs_data["solution"]["status"]
-            self.logger.info(f"flaresolverr request to {url} - status: {status}")
+            self.logger.info(
+                "flaresolverr request to %s - status: %s (session=%s)",
+                url,
+                status,
+                entry.session_id if entry else "none",
+            )
 
             if status == 404:
+                # 404 is a stable "resource doesn't exist" — proxy is fine.
+                if entry is not None:
+                    flaresolverr_sessions.mark_success(entry)
                 raise HTTPException(status_code=404, detail=f"not found: {url}")
             if status == 403:
+                # The only status that legitimately points at the proxy:
+                # 403 = Cloudflare challenged this IP. Bump failure counter
+                # and recreate after threshold so the residential pool can
+                # rotate to a fresh exit IP.
+                if entry is not None:
+                    should_recreate = flaresolverr_sessions.mark_failure(
+                        entry, reason="challenge"
+                    )
+                    if should_recreate:
+                        flaresolverr_sessions.recreate_session(entry)
                 raise HTTPException(status_code=403, detail=f"access forbidden: {url}")
             if status >= 400:
+                # Other 4xx/5xx (e.g. 500 from an upstream parser bug, 502
+                # from HLTV's edge) — the proxy already delivered the
+                # response, the failure is upstream of us. Don't burn the
+                # session's failure counter for issues it has no influence
+                # over; the response status is propagated to the caller
+                # so retries / categorisation still happen at that layer.
+                if entry is not None:
+                    flaresolverr_sessions.mark_success(entry)
                 raise HTTPException(
                     status_code=status, detail=f"HTTP error {status}: {url}"
                 )
 
+            # 2xx — proxy worked, reset the failure counter.
+            if entry is not None:
+                flaresolverr_sessions.mark_success(entry)
             return FlareSolverrResponse(fs_data["solution"]["response"], status)
 
         except HTTPException:
             raise
         except Exception as e:
+            if entry is not None:
+                flaresolverr_sessions.mark_failure(entry, reason="exception")
             raise HTTPException(status_code=500, detail=f"request error: {e!s}")
+        finally:
+            if entry is not None:
+                flaresolverr_sessions.release_session(entry)
 
     def request_url_bsoup(self, url: str | None = None) -> BeautifulSoup:
         """

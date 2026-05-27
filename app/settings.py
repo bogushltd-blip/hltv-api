@@ -12,6 +12,12 @@ class Settings(BaseSettings):
     FLARESOLVERR_PORT: int = 8191
     TELEGRAM_BOT_TOKEN: str = "8650485388:AAHZ7X-dQmNfju7kkB_uHmb6voKWa-Bn3fU"
     TELEGRAM_CHAT_ID: str = "1418970711"
+    # Phase 6 multi-IP proxy pool (see app/services/flaresolverr_sessions.py).
+    # Unset → legacy single-IP behaviour. Path is read inside the container
+    # so mount the proxies file as a volume in docker-compose.
+    HLTV_SIDECAR_PROXIES_FILE: str | None = None
+    HLTV_SIDECAR_MAX_SESSIONS: int = 31
+    HLTV_SIDECAR_SESSION_PREFIX: str = "proxy-pool"
 
     @computed_field
     @property

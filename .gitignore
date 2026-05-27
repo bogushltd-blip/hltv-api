@@ -1,3 +1,9 @@
+# Phase 6 multi-IP proxy pool (Scope: bogushltd-blip fork) ─ real
+# proxies file must NEVER be committed. Only `proxies.txt.example`
+# (placeholder credentials) is checked in.
+proxies.txt
+*.proxies.txt
+
 # Created by https://www.toptal.com/developers/gitignore/api/git,venv,python
 # Edit at https://www.toptal.com/developers/gitignore?templates=git,venv,python
 
